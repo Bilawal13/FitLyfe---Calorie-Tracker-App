@@ -286,13 +286,27 @@ class NotificationService {
     // Cancel existing alarm with this ID before rescheduling
     await _notificationsPlugin.cancel(id);
 
+    // Use exact alarm if permitted, otherwise gracefully fall back to inexact
+    // so scheduling never fails on Android 14+ without USE_EXACT_ALARM.
+    AndroidScheduleMode scheduleMode = AndroidScheduleMode.inexactAllowWhileIdle;
+    if (Platform.isAndroid) {
+      final androidPlugin = _notificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      final canExact =
+          await androidPlugin?.canScheduleExactNotifications() ?? false;
+      if (canExact) {
+        scheduleMode = AndroidScheduleMode.exactAllowWhileIdle;
+      }
+    }
+
     await _notificationsPlugin.zonedSchedule(
       id,
       title,
       body,
       scheduledDate,
       details,
-      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      androidScheduleMode: scheduleMode,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
       matchDateTimeComponents: DateTimeComponents.time,
