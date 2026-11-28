@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -132,9 +133,24 @@ class _MainShellState extends State<MainShell> {
 
   InterstitialAd? _interstitialAd;
   bool _isInterstitialLoaded = false;
+  int _interstitialRetryCount = 0;
 
   RewardedAd? _rewardedAd;
   bool _isRewardedAdLoaded = false;
+  int _rewardedRetryCount = 0;
+
+  // Uses Google Test Ad IDs in debug builds and your real Production IDs in release builds
+  static String get _bannerAdUnitId => kDebugMode
+      ? 'ca-app-pub-3940256099942544/6300978111'
+      : 'ca-app-pub-5263115271954461/4103986790';
+
+  static String get _interstitialAdUnitId => kDebugMode
+      ? 'ca-app-pub-3940256099942544/1033173712'
+      : 'ca-app-pub-5263115271954461/2599333434';
+
+  static String get _rewardedAdUnitId => kDebugMode
+      ? 'ca-app-pub-3940256099942544/5224354917'
+      : 'ca-app-pub-5263115271954461/2916618893';
   Map<String, dynamic> _streakRecoveryInfo = {};
   List<String> _repairedDates = [];
 
@@ -146,17 +162,19 @@ class _MainShellState extends State<MainShell> {
 
     SoundService.init();
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      MobileAds.instance.initialize();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await MobileAds.instance.initialize();
+      if (mounted) {
+        _initBannerAd();
+        _loadInterstitialAd();
+        _loadRewardedAd();
+      }
       NotificationService().init().then((_) {
         NotificationService().requestPermissions();
       });
     });
 
     _loadAll();
-    _initBannerAd();
-    _loadInterstitialAd();
-    _loadRewardedAd();
   }
 
   @override
@@ -170,39 +188,58 @@ class _MainShellState extends State<MainShell> {
 
   void _initBannerAd() {
     _bannerAd = BannerAd(
-      adUnitId: 'ca-app-pub-5263115271954461/4103986790',
+      adUnitId: _bannerAdUnitId,
       size: AdSize.banner,
       request: const AdRequest(),
       listener: BannerAdListener(
-        onAdLoaded: (ad) => setState(() => _isAdLoaded = true),
-        onAdFailedToLoad: (ad, error) => ad.dispose(),
+        onAdLoaded: (ad) {
+          if (mounted) setState(() => _isAdLoaded = true);
+        },
+        onAdFailedToLoad: (ad, error) {
+          debugPrint('BannerAd failed to load: ${error.message}');
+          ad.dispose();
+        },
       ),
     )..load();
   }
 
   void _loadInterstitialAd() {
     InterstitialAd.load(
-      adUnitId: 'ca-app-pub-5263115271954461/2599333434',
+      adUnitId: _interstitialAdUnitId,
       request: const AdRequest(),
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (ad) {
           _interstitialAd = ad;
           _isInterstitialLoaded = true;
+          _interstitialRetryCount = 0;
           _interstitialAd!.fullScreenContentCallback =
               FullScreenContentCallback(
             onAdDismissedFullScreenContent: (ad) {
               ad.dispose();
+              _interstitialAd = null;
+              _isInterstitialLoaded = false;
               _loadInterstitialAd();
             },
             onAdFailedToShowFullScreenContent: (ad, error) {
               ad.dispose();
+              _interstitialAd = null;
+              _isInterstitialLoaded = false;
               _loadInterstitialAd();
             },
           );
         },
         onAdFailedToLoad: (error) {
+          debugPrint('InterstitialAd failed to load: ${error.message}');
           _interstitialAd = null;
           _isInterstitialLoaded = false;
+          if (_interstitialRetryCount < 3) {
+            _interstitialRetryCount++;
+            Future.delayed(const Duration(seconds: 25), () {
+              if (mounted && !_isInterstitialLoaded) {
+                _loadInterstitialAd();
+              }
+            });
+          }
         },
       ),
     );
@@ -213,33 +250,49 @@ class _MainShellState extends State<MainShell> {
       _interstitialAd!.show();
       _isInterstitialLoaded = false;
       _interstitialAd = null;
+    } else {
+      // Retry loading so the ad is ready for the next trigger
+      _interstitialRetryCount = 0;
+      _loadInterstitialAd();
     }
   }
 
   void _loadRewardedAd() {
     RewardedAd.load(
-      adUnitId: 'ca-app-pub-5263115271954461/2916618893',
+      adUnitId: _rewardedAdUnitId,
       request: const AdRequest(),
       rewardedAdLoadCallback: RewardedAdLoadCallback(
         onAdLoaded: (ad) {
           _rewardedAd = ad;
           _isRewardedAdLoaded = true;
+          _rewardedRetryCount = 0;
           _rewardedAd!.fullScreenContentCallback = FullScreenContentCallback(
             onAdDismissedFullScreenContent: (ad) {
               ad.dispose();
+              _rewardedAd = null;
               _isRewardedAdLoaded = false;
               _loadRewardedAd();
             },
             onAdFailedToShowFullScreenContent: (ad, error) {
               ad.dispose();
+              _rewardedAd = null;
               _isRewardedAdLoaded = false;
               _loadRewardedAd();
             },
           );
         },
         onAdFailedToLoad: (error) {
+          debugPrint('RewardedAd failed to load: ${error.message}');
           _rewardedAd = null;
           _isRewardedAdLoaded = false;
+          if (_rewardedRetryCount < 3) {
+            _rewardedRetryCount++;
+            Future.delayed(const Duration(seconds: 25), () {
+              if (mounted && !_isRewardedAdLoaded) {
+                _loadRewardedAd();
+              }
+            });
+          }
         },
       ),
     );
