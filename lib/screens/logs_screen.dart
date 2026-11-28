@@ -14,6 +14,7 @@ class LogsScreen extends StatefulWidget {
   final VoidCallback? onUndoReset;
   final VoidCallback? onNavigateToMeals;
   final VoidCallback? onQuickAdd;
+  final VoidCallback? onScanQr;
   final AppColors c;
 
   const LogsScreen({
@@ -24,6 +25,7 @@ class LogsScreen extends StatefulWidget {
     this.onUndoReset,
     this.onNavigateToMeals,
     this.onQuickAdd,
+    this.onScanQr,
     required this.c,
   });
 
@@ -170,6 +172,15 @@ class _LogsScreenState extends State<LogsScreen>
                 fontWeight: FontWeight.w600,
                 color: c.textPrimary)),
         actions: [
+          if (widget.onScanQr != null)
+            IconButton(
+              onPressed: () {
+                SoundService.playTap();
+                widget.onScanQr!();
+              },
+              icon: Icon(Icons.qr_code_scanner_rounded, color: c.accent),
+              tooltip: lang.t('scan_qr_barcode'),
+            ),
           if (logs.isNotEmpty)
             TextButton.icon(
               onPressed: () {
@@ -180,7 +191,7 @@ class _LogsScreenState extends State<LogsScreen>
               label: Text(lang.t('reset_day'),
                   style: TextStyle(fontSize: 12, color: c.danger)),
             ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
         ],
       ),
       body: Stack(

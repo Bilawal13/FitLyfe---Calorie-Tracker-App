@@ -7,6 +7,7 @@ import '../data/common_foods.dart';
 import '../models/meal.dart';
 import '../services/theme_provider.dart';
 import '../services/sound_service.dart';
+import 'barcode_scanner_screen.dart';
 
 enum FoodFilter { all, generic, branded }
 
@@ -382,6 +383,22 @@ class _FoodChartScreenState extends State<FoodChartScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            icon: Icon(Icons.qr_code_scanner_rounded, color: c.accent),
+            onPressed: () {
+              SoundService.playTap();
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => BarcodeScannerScreen(
+                    onLog: widget.onLog,
+                    onSaveMeal: widget.onSaveMeal,
+                  ),
+                ),
+              );
+            },
+            tooltip: 'Scan Barcode / QR Code',
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 8.0),
             child: IconButton(

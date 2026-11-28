@@ -776,6 +776,88 @@ class AppTranslations {
       'ur': 'فوری غذائی ٹپس',
       'ar': 'نصائح غذائية سريعة',
     },
+
+    // ── Barcode / QR Scanner ──
+    'scan_qr_barcode': {
+      'en': 'Scan Barcode / QR Code',
+      'ur': 'بارکوڈ / کیو آر کوڈ اسکین کریں',
+      'ar': 'مسح الباركود / رمز QR',
+    },
+    'scan_qr_barcode_desc': {
+      'en': 'Scan a snack or product & adjust by grams',
+      'ur': 'کسی بھی پروڈکٹ کو اسکین کریں اور گرام کے مطابق ایڈجسٹ کریں',
+      'ar': 'امسح منتجاً أو وجبة خفيفة وعدّلها حسب الجرامات',
+    },
+    'scan_hint': {
+      'en': 'Point your camera at a product barcode or QR code to fetch its nutrition facts.',
+      'ur': 'غذائی معلومات حاصل کرنے کے لیے کیمرہ پروڈکٹ کے بارکوڈ یا کیو آر کوڈ کی طرف رکھیں۔',
+      'ar': 'وجّه الكاميرا نحو باركود المنتج أو رمز QR لجلب الحقائق الغذائية.',
+    },
+    'enter_barcode_manually': {
+      'en': 'Enter Code Manually',
+      'ur': 'کوڈ دستی طور پر درج کریں',
+      'ar': 'إدخال الرمز يدوياً',
+    },
+    'lookup_product': {
+      'en': 'Look Up',
+      'ur': 'تلاش کریں',
+      'ar': 'بحث',
+    },
+    'fetching_nutrition': {
+      'en': 'Fetching nutrition facts...',
+      'ur': 'غذائی معلومات حاصل کی جا رہی ہیں...',
+      'ar': 'جارٍ جلب الحقائق الغذائية...',
+    },
+    'product_not_found': {
+      'en': 'Product Not Found',
+      'ur': 'پروڈکٹ نہیں ملی',
+      'ar': 'لم يتم العثور على المنتج',
+    },
+    'product_not_found_desc': {
+      'en': 'We couldn\'t find nutrition data for this code in Open Food Facts or USDA. Try scanning again or searching in the Food Library.',
+      'ur': 'اس کوڈ کے لیے غذائی معلومات نہیں مل سکیں۔ دوبارہ اسکین کریں یا فوڈ لائبریری میں تلاش کریں۔',
+      'ar': 'لم نتمكن من العثور على بيانات غذائية لهذا الرمز. جرّب المسح مجدداً أو البحث في مكتبة الأطعمة.',
+    },
+    'scan_again': {
+      'en': 'Scan Again',
+      'ur': 'دوبارہ اسکین کریں',
+      'ar': 'المسح مجدداً',
+    },
+    'camera_permission_needed': {
+      'en': 'Camera Access Needed',
+      'ur': 'کیمرہ کی اجازت درکار ہے',
+      'ar': 'يلزم إذن الكاميرا',
+    },
+    'camera_permission_desc': {
+      'en': 'Allow camera access in Settings to scan barcodes & QR codes, or enter a code manually below.',
+      'ur': 'اسکین کرنے کے لیے سیٹنگز میں کیمرہ کی اجازت دیں، یا نیچے دستی کوڈ درج کریں۔',
+      'ar': 'اسمح بالوصول إلى الكاميرا في الإعدادات للمسح، أو أدخل الرمز يدوياً أدناه.',
+    },
+    'serving': {
+      'en': 'Serving',
+      'ur': 'سرونگ',
+      'ar': 'حصة',
+    },
+    'enter_grams_prompt': {
+      'en': 'How many grams did you eat?',
+      'ur': 'آپ نے کتنے گرام کھایا؟',
+      'ar': 'كم جراماً تناولت؟',
+    },
+    'adjusted_nutrition': {
+      'en': 'Adjusted Nutrition',
+      'ur': 'ایڈجسٹ شدہ غذائیت',
+      'ar': 'القيم الغذائية المعدّلة',
+    },
+    'log_today': {
+      'en': 'Log Today',
+      'ur': 'آج لاگ کریں',
+      'ar': 'سجّل اليوم',
+    },
+    'save_and_log': {
+      'en': 'Save & Log',
+      'ur': 'محفوظ و لاگ',
+      'ar': 'حفظ وتسجيل',
+    },
   };
 
   static String translate(String key, String langCode) {

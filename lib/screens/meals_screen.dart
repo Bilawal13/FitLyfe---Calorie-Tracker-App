@@ -66,6 +66,7 @@ class MealsScreen extends StatefulWidget {
   final Function(Meal) onLog;
   final Function(int) onDelete;
   final VoidCallback? onLoadStarterMeals;
+  final VoidCallback? onScanQr;
   final AppColors c;
 
   const MealsScreen({
@@ -75,6 +76,7 @@ class MealsScreen extends StatefulWidget {
     required this.onLog,
     required this.onDelete,
     this.onLoadStarterMeals,
+    this.onScanQr,
     required this.c,
   });
 
@@ -115,16 +117,46 @@ class _MealsScreenState extends State<MealsScreen>
                   fontWeight: FontWeight.w600,
                   color: c.textPrimary)),
           const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () {
-                SoundService.playTap();
-                widget.onAdd();
-              },
-              icon: const Icon(Icons.add),
-              label: Text(lang.t('add_meal'), style: const TextStyle(fontSize: 15)),
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    SoundService.playTap();
+                    widget.onAdd();
+                  },
+                  icon: const Icon(Icons.add),
+                  label: Text(lang.t('add_meal'),
+                      style: const TextStyle(fontSize: 15)),
+                ),
+              ),
+              if (widget.onScanQr != null) ...[
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    SoundService.playTap();
+                    widget.onScanQr!();
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: c.accent,
+                    side: BorderSide(color: c.accent.withValues(alpha: 0.5)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                  ),
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 19),
+                  label: Text(
+                    lang.isUrdu
+                        ? 'اسکین'
+                        : (lang.isArabic ? 'مسح' : 'Scan'),
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ],
           ),
           const SizedBox(height: 20),
           Text(

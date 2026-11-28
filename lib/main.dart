@@ -16,6 +16,7 @@ import 'services/theme_provider.dart';
 import 'services/language_provider.dart';
 import 'screens/quick_tips_screen.dart';
 import 'screens/food_chart.dart';
+import 'screens/barcode_scanner_screen.dart';
 import 'screens/history_screen.dart';
 import 'screens/rank_screen.dart';
 import 'screens/app_tour_overlay.dart';
@@ -217,8 +218,7 @@ class _MainShellState extends State<MainShell> {
 
   void _loadRewardedAd() {
     RewardedAd.load(
-      adUnitId:
-          'ca-app-pub-3940256099942544/5224354917', // Google AdMob Rewarded Test ID
+      adUnitId: 'ca-app-pub-5263115271954461/2916618893',
       request: const AdRequest(),
       rewardedAdLoadCallback: RewardedAdLoadCallback(
         onAdLoaded: (ad) {
@@ -834,6 +834,39 @@ class _MainShellState extends State<MainShell> {
                 leading: Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
+                    color: Colors.teal.withValues(alpha: 0.15),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.qr_code_scanner_rounded,
+                      color: Colors.teal, size: 22),
+                ),
+                title: Text(lang.t('scan_qr_barcode'),
+                    style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: c.textPrimary,
+                        fontSize: 14)),
+                subtitle: Text(lang.t('scan_qr_barcode_desc'),
+                    style: TextStyle(color: c.textMuted, fontSize: 12)),
+                trailing: Icon(Icons.arrow_forward_ios_rounded,
+                    size: 14, color: c.textMuted),
+                onTap: () {
+                  SoundService.playTap();
+                  Navigator.pop(ctx);
+                  _openBarcodeScanner();
+                },
+              ),
+              const SizedBox(height: 10),
+              ListTile(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: c.border),
+                ),
+                tileColor: c.card,
+                leading: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
                     color: c.accent.withValues(alpha: 0.15),
                     shape: BoxShape.circle,
                   ),
@@ -928,6 +961,18 @@ class _MainShellState extends State<MainShell> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  void _openBarcodeScanner() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BarcodeScannerScreen(
+          onLog: _logMeal,
+          onSaveMeal: _addMeal,
         ),
       ),
     );
@@ -1093,6 +1138,7 @@ class _MainShellState extends State<MainShell> {
           onAdd: _openAddMealDialog,
           onLog: _logMeal,
           onDelete: _deleteMeal,
+          onScanQr: _openBarcodeScanner,
           onLoadStarterMeals: () async {
             final starters = StorageService.defaultStarterMeals;
             setState(() => _meals.addAll(starters));
@@ -1112,6 +1158,7 @@ class _MainShellState extends State<MainShell> {
             _undoResetData, // If you have your undo logic hooked up here
         onNavigateToMeals: () => _handleTabChange(1),
         onQuickAdd: () => _openQuickAddModal(c),
+        onScanQr: _openBarcodeScanner,
         c: c,
       ),
       FeedbackScreen(c: c),
