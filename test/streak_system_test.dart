@@ -687,5 +687,225 @@ void main() {
       expect(await StorageService.getDailyHistory(), isEmpty);
       expect(await StorageService.getBackupLogs(), isEmpty);
     });
+
+    test(
+        '20. Issue 1: 4-day streak + missed day + app stays open overnight + today\'s goal reached BEFORE first evaluation preserves recovery and restores to 5 days',
+        () async {
+      // Build 4-day streak: May 1..May 4
+      final history = [
+        _summary('2026-05-01', 2000),
+        _summary('2026-05-02', 2000),
+        _summary('2026-05-03', 2000),
+        _summary('2026-05-04', 2000),
+      ];
+      final day4 = await StreakService.evaluateFullState(
+        todayLogs: const [],
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 4, 21, 0),
+      );
+      expect(day4.currentStreak, 4);
+
+      // User misses May 5. App stays open overnight without evaluating on May 5
+      // or May 6 morning. On May 6 at 18:00, user hits May 6's goal BEFORE
+      // evaluateFullState runs for the first time since May 4!
+      final may6Logs = [
+        LoggedMeal(meal: _meal(2000), loggedAt: DateTime(2026, 5, 6, 18, 0)),
+      ];
+      final firstEvalAfterBreak = await StreakService.evaluateFullState(
+        todayLogs: may6Logs,
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 6, 18, 5),
+      );
+
+      // Today's streak is 1, AND the original 4-day recovery opportunity is preserved!
+      expect(firstEvalAfterBreak.currentStreak, 1);
+      expect(firstEvalAfterBreak.todayMet, isTrue);
+      expect(firstEvalAfterBreak.canRecover, isTrue);
+      expect(firstEvalAfterBreak.brokenStreak, 4);
+      expect(firstEvalAfterBreak.missedDate, '2026-05-05');
+      expect(firstEvalAfterBreak.hoursLeft, 5);
+      expect(firstEvalAfterBreak.minutesLeft, 55);
+
+      // User watches rewarded ad and recovers -> becomes 5 days (4 + today)!
+      final recovered =
+          await StreakService.recoverStreak(now: DateTime(2026, 5, 6, 18, 10));
+      expect(recovered, isTrue);
+
+      final afterRecovery = await StreakService.evaluateFullState(
+        todayLogs: may6Logs,
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 6, 18, 11),
+      );
+      expect(afterRecovery.currentStreak, 5);
+      expect(afterRecovery.canRecover, isFalse);
+      expect(afterRecovery.brokenStreak, 0);
+
+      // Confirm NO duplicate recovery opportunity is created
+      expect(
+        await StreakService.recoverStreak(now: DateTime(2026, 5, 6, 18, 12)),
+        isFalse,
+      );
+      final reEval = await StreakService.evaluateFullState(
+        todayLogs: may6Logs,
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 6, 19, 0),
+      );
+      expect(reEval.currentStreak, 5);
+      expect(reEval.canRecover, isFalse);
+    });
+
+    test(
+        '21. Issue 1 (no false positives): consecutive met day or fresh Day 1 never creates recovery',
+        () async {
+      // Brand new user hits goal on Day 1
+      final day1Logs = [
+        LoggedMeal(meal: _meal(2000), loggedAt: DateTime(2026, 5, 1, 18, 0)),
+      ];
+      final day1State = await StreakService.evaluateFullState(
+        todayLogs: day1Logs,
+        targetCalories: 2000,
+        history: const [],
+        now: DateTime(2026, 5, 1, 18, 5),
+      );
+      expect(day1State.currentStreak, 1);
+      expect(day1State.canRecover, isFalse);
+
+      // User continues on Day 2 (no missed day)
+      final day2Logs = [
+        LoggedMeal(meal: _meal(2000), loggedAt: DateTime(2026, 5, 2, 18, 0)),
+      ];
+      final day2State = await StreakService.evaluateFullState(
+        todayLogs: day2Logs,
+        targetCalories: 2000,
+        history: [_summary('2026-05-01', 2000)],
+        now: DateTime(2026, 5, 2, 18, 5),
+      );
+      expect(day2State.currentStreak, 2);
+      expect(day2State.canRecover, isFalse);
+    });
+
+    test(
+        '22. Issue 2: deleting one history record persists across app restart, preserves unrelated dates, and allows new meals later',
+        () async {
+      await StorageService.saveGoal(2000);
+      await StorageService.saveDailyHistory([
+        _summary('2026-05-02', 1950),
+        _summary('2026-05-03', 2050),
+      ]);
+
+      // Active meal log exists for May 4 at 10:00
+      final may4OldMeal = LoggedMeal(
+        meal: _meal(1800, name: 'Old Breakfast'),
+        loggedAt: DateTime(2026, 5, 4, 10, 0),
+      );
+      await StorageService.saveLogs([may4OldMeal], now: DateTime(2026, 5, 4, 10, 0));
+      expect(
+        (await StorageService.getDailyHistory()).any((s) => s.date == '2026-05-04'),
+        isTrue,
+      );
+
+      // Delete May 4 in History at 11:00 while active meal log still exists
+      await StorageService.deleteDailySummary(
+        '2026-05-04',
+        now: DateTime(2026, 5, 4, 11, 0),
+      );
+
+      // Simulate app restart (_loadAll loads active logs & calls saveLogs)
+      final restartedLogs = await StorageService.getTodayLogs();
+      await StorageService.saveLogs(restartedLogs, now: DateTime(2026, 5, 4, 12, 0));
+
+      final historyAfterRestart = await StorageService.getDailyHistory();
+      expect(historyAfterRestart.any((s) => s.date == '2026-05-04'), isFalse);
+      // Unrelated historical records remain intact!
+      expect(historyAfterRestart.any((s) => s.date == '2026-05-02'), isTrue);
+      expect(historyAfterRestart.any((s) => s.date == '2026-05-03'), isTrue);
+
+      // Now log a NEW meal for May 4 at 15:00 (after deletion timestamp 11:00)
+      final may4NewMeal = LoggedMeal(
+        meal: _meal(650, name: 'New Lunch'),
+        loggedAt: DateTime(2026, 5, 4, 15, 0),
+      );
+      await StorageService.saveLogs(
+        [...restartedLogs, may4NewMeal],
+        now: DateTime(2026, 5, 4, 15, 0),
+      );
+
+      final historyAfterNewMeal = await StorageService.getDailyHistory();
+      final may4Summary =
+          historyAfterNewMeal.firstWhere((s) => s.date == '2026-05-04');
+      // Only the new meal is counted (deleted 1800 kcal meal is NOT resurrected)
+      expect(may4Summary.calories, 650);
+      expect(may4Summary.mealCount, 1);
+      expect(historyAfterNewMeal.any((s) => s.date == '2026-05-02'), isTrue);
+      expect(historyAfterNewMeal.any((s) => s.date == '2026-05-03'), isTrue);
+    });
+
+    test(
+        '23. Issue 2: Clear All History persists across app restart even when active logs exist',
+        () async {
+      await StorageService.saveGoal(2000);
+      await StorageService.saveDailyHistory([
+        _summary('2026-05-02', 2000),
+        _summary('2026-05-03', 2000),
+      ]);
+      final activeLog = LoggedMeal(
+        meal: _meal(1200, name: 'Lunch'),
+        loggedAt: DateTime(2026, 5, 4, 12, 0),
+      );
+      await StorageService.saveLogs([activeLog], now: DateTime(2026, 5, 4, 12, 0));
+
+      // Clear all history at 13:00
+      await StorageService.clearDailyHistory(now: DateTime(2026, 5, 4, 13, 0));
+
+      // Simulate app restart at 14:00
+      final loadedLogs = await StorageService.getTodayLogs();
+      await StorageService.saveLogs(loadedLogs, now: DateTime(2026, 5, 4, 14, 0));
+
+      expect(await StorageService.getDailyHistory(), isEmpty);
+
+      // Logging a brand-new meal at 16:00 creates a clean new record
+      final freshMeal = LoggedMeal(
+        meal: _meal(500, name: 'Dinner'),
+        loggedAt: DateTime(2026, 5, 4, 16, 0),
+      );
+      await StorageService.saveLogs(
+        [...loadedLogs, freshMeal],
+        now: DateTime(2026, 5, 4, 16, 0),
+      );
+      final afterNew = await StorageService.getDailyHistory();
+      expect(afterNew.length, 1);
+      expect(afterNew.first.date, '2026-05-04');
+      expect(afterNew.first.calories, 500);
+    });
+
+    test(
+        '24. Issue 3: recoveryExpiryForMissedDate is strictly 24 elapsed hours across DST transition dates',
+        () {
+      // Test normal date, US spring-forward (2026-03-08), EU spring-forward (2026-03-29),
+      // EU fall-back (2026-10-25), and US fall-back (2026-11-01).
+      final testMissedDates = [
+        DateTime(2026, 5, 5),
+        DateTime(2026, 3, 7),
+        DateTime(2026, 3, 28),
+        DateTime(2026, 10, 24),
+        DateTime(2026, 10, 31),
+        DateTime(2025, 12, 31),
+        DateTime(2024, 2, 28),
+      ];
+
+      for (final missed in testMissedDates) {
+        final breakTime = StreakService.streakBreakTimestampForMissedDate(missed);
+        final expiryTime = StreakService.recoveryExpiryForMissedDate(missed);
+        expect(
+          expiryTime.millisecondsSinceEpoch - breakTime.millisecondsSinceEpoch,
+          const Duration(hours: 24).inMilliseconds,
+          reason: 'Missed date ${StreakService.toDateKey(missed)} must grant exactly 24 elapsed hours',
+        );
+      }
+    });
   });
 }

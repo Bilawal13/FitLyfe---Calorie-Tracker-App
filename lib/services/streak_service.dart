@@ -121,10 +121,15 @@ class StreakService {
     return addCalendarDays(missedDate, 1);
   }
 
-  /// Recovery expires 24 hours after the streak broke, i.e. 00:00:00 local time
-  /// two calendar days after [missedDate].
+  /// Recovery expires exactly 24 elapsed hours after the streak broke
+  /// (86,400,000 ms after [streakBreakTimestampForMissedDate]), guaranteeing a
+  /// full 24-hour window even across 23-hour spring-forward or 25-hour
+  /// fall-back DST transitions.
   static DateTime recoveryExpiryForMissedDate(DateTime missedDate) {
-    return addCalendarDays(missedDate, 2);
+    final breakTime = streakBreakTimestampForMissedDate(missedDate);
+    return DateTime.fromMillisecondsSinceEpoch(
+      breakTime.millisecondsSinceEpoch + const Duration(hours: 24).inMilliseconds,
+    );
   }
 
   /// Daily calorie goal eligibility: within ±100 kcal of that day's goal.
@@ -257,8 +262,10 @@ class StreakService {
   static ({
     int currentStreak,
     bool todayMet,
+    bool yesterdayMetOrRepaired,
     double todayCalories,
     String? lastSuccessfulDate,
+    String? lastSuccessfulDateBeforeYesterday,
   }) _computeStreakCore({
     required List<LoggedMeal> todayLogs,
     required int targetCalories,
@@ -280,6 +287,8 @@ class StreakService {
 
     final todayDate = DateTime(now.year, now.month, now.day);
     final todayKey = toDateKey(todayDate);
+    final yesterdayDate = addCalendarDays(todayDate, -1);
+    final yesterdayKey = toDateKey(yesterdayDate);
 
     bool isActuallyMet(String dateKey) {
       if (!caloriesByDate.containsKey(dateKey)) return false;
@@ -292,6 +301,8 @@ class StreakService {
 
     final bool todayActuallyMet = isActuallyMet(todayKey);
     final bool todayMet = todayActuallyMet || isRepaired(todayKey);
+    final bool yesterdayMetOrRepaired =
+        isActuallyMet(yesterdayKey) || isRepaired(yesterdayKey);
 
     // Walk backwards from [startDate] counting actually met days, bridging
     // repaired dates (which preserve continuity without inflating streak count),
@@ -345,36 +356,34 @@ class StreakService {
 
     int currentStreak = 0;
     String? lastSuccessfulDate;
+    final String? lastBeforeYesterday = _findLatestMetDateBefore(
+      caloriesByDate: caloriesByDate,
+      goalByDate: goalByDate,
+      repairedSet: repairedSet,
+      targetCalories: targetCalories,
+      beforeDate: yesterdayDate,
+    );
 
     if (todayMet) {
       final res = walkBackwards(todayDate);
       currentStreak = res.streak;
       lastSuccessfulDate = res.lastSuccess;
+    } else if (yesterdayMetOrRepaired) {
+      final res = walkBackwards(yesterdayDate);
+      currentStreak = res.streak;
+      lastSuccessfulDate = res.lastSuccess;
     } else {
-      final yesterdayDate = addCalendarDays(todayDate, -1);
-      final yesterdayKey = toDateKey(yesterdayDate);
-      if (isActuallyMet(yesterdayKey) || isRepaired(yesterdayKey)) {
-        final res = walkBackwards(yesterdayDate);
-        currentStreak = res.streak;
-        lastSuccessfulDate = res.lastSuccess;
-      } else {
-        currentStreak = 0;
-        // Find most recent actually met date in history for diagnostics/break detection
-        lastSuccessfulDate = _findLatestMetDateBefore(
-          caloriesByDate: caloriesByDate,
-          goalByDate: goalByDate,
-          repairedSet: repairedSet,
-          targetCalories: targetCalories,
-          beforeDate: yesterdayDate,
-        );
-      }
+      currentStreak = 0;
+      lastSuccessfulDate = lastBeforeYesterday;
     }
 
     return (
       currentStreak: currentStreak,
       todayMet: todayMet,
+      yesterdayMetOrRepaired: yesterdayMetOrRepaired,
       todayCalories: maps.todayCalories,
       lastSuccessfulDate: lastSuccessfulDate,
+      lastSuccessfulDateBeforeYesterday: lastBeforeYesterday,
     );
   }
 
@@ -515,9 +524,129 @@ class StreakService {
       restoredAnchorDate: restoredAnchorDate,
     );
 
+    // Step 2b: Detect missed-day break INDEPENDENTLY of whether today's goal
+    // was already achieved before this evaluation (e.g., app stayed open
+    // overnight and user met today's goal first). Runs BEFORE updating
+    // streak_last_active so the original prior streak length is preserved.
+    if (!core.yesterdayMetOrRepaired && brokenStreak == 0 && !repairUsed) {
+      final DateTime? persistedLastSuccess = parseDateKey(lastSuccessDateStr);
+      final DateTime? historyLastSuccess =
+          parseDateKey(core.lastSuccessfulDateBeforeYesterday);
+
+      // Consider only persisted lastSuccess dates strictly before yesterday
+      final DateTime? persistedPrior = (persistedLastSuccess != null &&
+              calendarDaysBetween(persistedLastSuccess, yesterdayDate) >= 1)
+          ? persistedLastSuccess
+          : null;
+
+      DateTime? effectiveLastSuccess;
+      if (persistedPrior != null && historyLastSuccess != null) {
+        effectiveLastSuccess =
+            calendarDaysBetween(persistedPrior, historyLastSuccess) >= 0
+                ? historyLastSuccess
+                : persistedPrior;
+      } else {
+        effectiveLastSuccess = persistedPrior ?? historyLastSuccess;
+      }
+
+      if (effectiveLastSuccess != null &&
+          calendarDaysBetween(effectiveLastSuccess, yesterdayDate) >= 1) {
+        final missedDate = addCalendarDays(effectiveLastSuccess, 1);
+        final missedKey = toDateKey(missedDate);
+
+        if (!expiredMissedDates.contains(missedKey) &&
+            !repairedDates.contains(missedKey)) {
+          final historyPriorStreak = _calculateStreakEndingOn(
+            endDate: effectiveLastSuccess,
+            history: history,
+            targetCalories: targetCalories,
+            repairedDates: repairedDates,
+            restoredBase: restoredBase,
+            restoredAnchorDate: restoredAnchorDate,
+          );
+
+          // Preserve original streak length even if older history was incomplete.
+          // Only use persisted lastActiveStreak when persistedLastSuccess matches
+          // this prior streak (not a brand-new today-only streak).
+          final int candidatePersisted =
+              (persistedPrior != null) ? lastActiveStreak : 0;
+          final int preservedLength = candidatePersisted > historyPriorStreak
+              ? candidatePersisted
+              : historyPriorStreak;
+
+          if (preservedLength > 0) {
+            final breakTime = streakBreakTimestampForMissedDate(missedDate);
+            final expiryTime = recoveryExpiryForMissedDate(missedDate);
+
+            if (currentNow.millisecondsSinceEpoch <
+                expiryTime.millisecondsSinceEpoch) {
+              brokenStreak = preservedLength;
+              missedDateStr = missedKey;
+              recoveryExpiresAtMs = expiryTime.millisecondsSinceEpoch;
+
+              await prefs.setInt(_brokenStreakCountKey, brokenStreak);
+              await prefs.setInt(
+                  _streakBrokenAtKey, breakTime.millisecondsSinceEpoch);
+              await prefs.setString(_missedDateKey, missedKey);
+              await prefs.setInt(_recoveryExpiresAtKey, recoveryExpiresAtMs);
+              await prefs.setInt(_lastActiveStreakKey, 0);
+            } else {
+              // Missed day's 24h recovery window already expired before app opened
+              expiredMissedDates.add(missedKey);
+              await prefs.setStringList(
+                  _expiredMissedDatesKey, expiredMissedDates);
+              await prefs.setInt(_lastActiveStreakKey, 0);
+              await prefs.remove(_lastSuccessDateKey);
+              await _clearTemporaryRecoveryState(prefs,
+                  clearRestoredAnchor: true);
+              await prefs.setBool(_streakRepairUsedKey, false);
+            }
+          }
+        }
+      } else if (persistedLastSuccess == null &&
+          historyLastSuccess == null &&
+          lastActiveStreak > 0 &&
+          core.currentStreak == 0) {
+        // Legacy v1 fallback: lastActiveStreak was persisted without lastSuccessDateStr
+        final missedDate = yesterdayDate;
+        final missedKey = toDateKey(missedDate);
+        if (!expiredMissedDates.contains(missedKey) &&
+            !repairedDates.contains(missedKey)) {
+          final breakTime = streakBreakTimestampForMissedDate(missedDate);
+          final expiryTime = recoveryExpiryForMissedDate(missedDate);
+          if (currentNow.millisecondsSinceEpoch <
+              expiryTime.millisecondsSinceEpoch) {
+            brokenStreak = lastActiveStreak;
+            missedDateStr = missedKey;
+            recoveryExpiresAtMs = expiryTime.millisecondsSinceEpoch;
+
+            await prefs.setInt(_brokenStreakCountKey, brokenStreak);
+            await prefs.setInt(
+                _streakBrokenAtKey, breakTime.millisecondsSinceEpoch);
+            await prefs.setString(_missedDateKey, missedKey);
+            await prefs.setInt(_recoveryExpiresAtKey, recoveryExpiresAtMs);
+            await prefs.setInt(_lastActiveStreakKey, 0);
+          } else {
+            expiredMissedDates.add(missedKey);
+            await prefs.setStringList(
+                _expiredMissedDatesKey, expiredMissedDates);
+            await prefs.setInt(_lastActiveStreakKey, 0);
+            await _clearTemporaryRecoveryState(prefs,
+                clearRestoredAnchor: true);
+          }
+        }
+      } else if (core.currentStreak == 0 &&
+          persistedLastSuccess != null &&
+          calendarDaysBetween(persistedLastSuccess, yesterdayDate) < 1 &&
+          lastActiveStreak > 0) {
+        // Today's (or yesterday's) only logged meals were deleted, dropping streak to 0.
+        await prefs.setInt(_lastActiveStreakKey, 0);
+        await prefs.remove(_lastSuccessDateKey);
+      }
+    }
+
+    // Step 2c: Update persisted active streak / repair unlock state
     if (core.currentStreak > 0) {
-      // User has an active streak!
-      // Update persisted active streak & last successful date.
       await prefs.setInt(_lastActiveStreakKey, core.currentStreak);
       lastActiveStreak = core.currentStreak;
 
@@ -541,9 +670,9 @@ class StreakService {
       }
 
       // Only clear a pending brokenStreak if its missed date is now actually
-      // repaired or met. If the user simply met TODAY while yesterday's 24h
-      // recovery window is still open, keep the recovery window available until
-      // it is used or naturally expires at midnight!
+      // repaired. If the user simply met TODAY while yesterday's 24h recovery
+      // window is still open, keep the recovery window available until used or
+      // expired!
       if (brokenStreak > 0 &&
           missedDateStr != null &&
           repairedDates.contains(missedDateStr)) {
@@ -552,130 +681,17 @@ class StreakService {
         recoveryExpiresAtMs = null;
         await _clearTemporaryRecoveryState(prefs, clearRestoredAnchor: false);
       }
-    } else {
-      // Current streak is 0 (neither today nor yesterday is met/repaired).
-      // Check if a previously active streak just broke and should open a recovery window.
-      if (brokenStreak == 0 && !repairUsed) {
-        // Determine the last successful date before yesterday
-        final DateTime? persistedLastSuccess = parseDateKey(lastSuccessDateStr);
-        final DateTime? historyLastSuccess =
-            parseDateKey(core.lastSuccessfulDate);
-
-        DateTime? effectiveLastSuccess;
-        if (persistedLastSuccess != null && historyLastSuccess != null) {
-          effectiveLastSuccess =
-              calendarDaysBetween(persistedLastSuccess, historyLastSuccess) >= 0
-                  ? historyLastSuccess
-                  : persistedLastSuccess;
-        } else {
-          effectiveLastSuccess = persistedLastSuccess ?? historyLastSuccess;
-        }
-
-        // Only consider dates strictly before yesterday (since yesterday wasn't met)
-        if (effectiveLastSuccess != null &&
-            calendarDaysBetween(effectiveLastSuccess, yesterdayDate) >= 1) {
-          final missedDate = addCalendarDays(effectiveLastSuccess, 1);
-          final missedKey = toDateKey(missedDate);
-
-          // Do not reopen recovery for a missed date that already expired
-          if (!expiredMissedDates.contains(missedKey)) {
-            final historyPriorStreak = _calculateStreakEndingOn(
-              endDate: effectiveLastSuccess,
-              history: history,
-              targetCalories: targetCalories,
-              repairedDates: repairedDates,
-              restoredBase: restoredBase,
-              restoredAnchorDate: restoredAnchorDate,
-            );
-
-            // Preserve original streak length even if older history was incomplete
-            final int preservedLength =
-                lastActiveStreak > historyPriorStreak
-                    ? lastActiveStreak
-                    : historyPriorStreak;
-
-            if (preservedLength > 0) {
-              final breakTime = streakBreakTimestampForMissedDate(missedDate);
-              final expiryTime = recoveryExpiryForMissedDate(missedDate);
-
-              if (currentNow.millisecondsSinceEpoch <
-                  expiryTime.millisecondsSinceEpoch) {
-                // Recovery window is still active!
-                brokenStreak = preservedLength;
-                missedDateStr = missedKey;
-                recoveryExpiresAtMs = expiryTime.millisecondsSinceEpoch;
-
-                await prefs.setInt(_brokenStreakCountKey, brokenStreak);
-                await prefs.setInt(
-                    _streakBrokenAtKey, breakTime.millisecondsSinceEpoch);
-                await prefs.setString(_missedDateKey, missedKey);
-                await prefs.setInt(
-                    _recoveryExpiresAtKey, recoveryExpiresAtMs);
-                await prefs.setInt(_lastActiveStreakKey, 0);
-              } else {
-                // User returned AFTER the 24-hour window already expired (e.g., multiple days later).
-                // Finalize immediately so future streaks can still earn recovery!
-                expiredMissedDates.add(missedKey);
-                await prefs.setStringList(
-                    _expiredMissedDatesKey, expiredMissedDates);
-                await prefs.setInt(_lastActiveStreakKey, 0);
-                await prefs.remove(_lastSuccessDateKey);
-                await _clearTemporaryRecoveryState(prefs,
-                    clearRestoredAnchor: true);
-                await prefs.setBool(_streakRepairUsedKey, false);
-              }
-            }
-          }
-        } else if (effectiveLastSuccess == null && lastActiveStreak > 0) {
-          // Legacy fallback: lastActiveStreak was persisted without lastSuccessDateStr
-          // (e.g., user upgraded from v1 right after missing yesterday).
-          final missedDate = yesterdayDate;
-          final missedKey = toDateKey(missedDate);
-          if (!expiredMissedDates.contains(missedKey)) {
-            final breakTime = streakBreakTimestampForMissedDate(missedDate);
-            final expiryTime = recoveryExpiryForMissedDate(missedDate);
-            if (currentNow.millisecondsSinceEpoch <
-                expiryTime.millisecondsSinceEpoch) {
-              brokenStreak = lastActiveStreak;
-              missedDateStr = missedKey;
-              recoveryExpiresAtMs = expiryTime.millisecondsSinceEpoch;
-
-              await prefs.setInt(_brokenStreakCountKey, brokenStreak);
-              await prefs.setInt(
-                  _streakBrokenAtKey, breakTime.millisecondsSinceEpoch);
-              await prefs.setString(_missedDateKey, missedKey);
-              await prefs.setInt(_recoveryExpiresAtKey, recoveryExpiresAtMs);
-              await prefs.setInt(_lastActiveStreakKey, 0);
-            } else {
-              expiredMissedDates.add(missedKey);
-              await prefs.setStringList(
-                  _expiredMissedDatesKey, expiredMissedDates);
-              await prefs.setInt(_lastActiveStreakKey, 0);
-              await _clearTemporaryRecoveryState(prefs,
-                  clearRestoredAnchor: true);
-            }
-          }
-        } else if (effectiveLastSuccess != null &&
-            calendarDaysBetween(effectiveLastSuccess, yesterdayDate) < 1 &&
-            lastActiveStreak > 0) {
-          // Today's (or yesterday's) only logged meals were deleted, dropping streak to 0.
-          // Do not falsely treat today as a broken past-day streak.
-          await prefs.setInt(_lastActiveStreakKey, 0);
-          await prefs.remove(_lastSuccessDateKey);
-        }
-      } else if (repairUsed && brokenStreak == 0) {
-        // User had used a repair on a previous cycle and then broke again without
-        // advancing. Clear the stale repair lock & active streak so once they
-        // start a brand-new streak, they can earn recovery again.
-        final anchorDt = parseDateKey(restoredAnchorDate);
-        if (anchorDt != null &&
-            calendarDaysBetween(anchorDt, todayDate) >= 2) {
-          repairUsed = false;
-          await prefs.setBool(_streakRepairUsedKey, false);
-          await prefs.setInt(_lastActiveStreakKey, 0);
-          await prefs.remove(_lastSuccessDateKey);
-          await _clearTemporaryRecoveryState(prefs, clearRestoredAnchor: true);
-        }
+    } else if (repairUsed && brokenStreak == 0) {
+      // User had used a repair on a previous cycle and then broke again without
+      // advancing. Clear the stale repair lock & active streak so once they
+      // start a brand-new streak, they can earn recovery again.
+      final anchorDt = parseDateKey(restoredAnchorDate);
+      if (anchorDt != null && calendarDaysBetween(anchorDt, todayDate) >= 2) {
+        repairUsed = false;
+        await prefs.setBool(_streakRepairUsedKey, false);
+        await prefs.setInt(_lastActiveStreakKey, 0);
+        await prefs.remove(_lastSuccessDateKey);
+        await _clearTemporaryRecoveryState(prefs, clearRestoredAnchor: true);
       }
     }
 

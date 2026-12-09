@@ -12,6 +12,8 @@ class StorageService {
       'backup_logged_meals'; // <--- Added key for backup
   static const _historyKey = 'daily_summaries_history';
   static const _dismissedRolloverDateKey = 'dismissed_rollover_date';
+  static const _deletedHistoryDatesMapKey = 'deleted_history_date_timestamps';
+  static const _historyClearedAtMsKey = 'history_cleared_at_ms';
 
   /// Formats a local [DateTime] into a canonical YYYY-MM-DD calendar date key.
   static String dateKey(DateTime d) {
@@ -297,6 +299,25 @@ class StorageService {
     );
   }
 
+  static Map<String, int> _readDeletedHistoryTimestamps(SharedPreferences prefs) {
+    final raw = prefs.getString(_deletedHistoryDatesMapKey);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      final result = <String, int>{};
+      for (final entry in decoded.entries) {
+        final v = entry.value;
+        if (v is num) {
+          result[entry.key.toString()] = v.toInt();
+        }
+      }
+      return result;
+    } catch (_) {
+      return {};
+    }
+  }
+
   static Future<void> _syncLogsToDailyHistory({
     required SharedPreferences prefs,
     required List<LoggedMeal> logs,
@@ -312,10 +333,23 @@ class StorageService {
       burned += ex.caloriesBurned;
     }
 
-    // Group active logs strictly by their actual local loggedAt calendar date
+    // Load persistent deletion watermarks so startup sync never resurrects
+    // explicitly deleted or cleared history entries from older active logs.
+    final deletedDateTimestamps = _readDeletedHistoryTimestamps(prefs);
+    final int? historyClearedAtMs = prefs.getInt(_historyClearedAtMsKey);
+
+    // Group active logs strictly by their actual local loggedAt calendar date,
+    // excluding logs that predate an explicit deletion/clear watermark.
     final Map<String, List<LoggedMeal>> groupedByDate = {};
     for (final log in logs) {
       final key = dateKey(log.loggedAt);
+      final int dateDeletedAt = deletedDateTimestamps[key] ?? -1;
+      final int globalClearedAt = historyClearedAtMs ?? -1;
+      final int cutoffMs =
+          dateDeletedAt > globalClearedAt ? dateDeletedAt : globalClearedAt;
+      if (cutoffMs >= 0 && log.loggedAt.millisecondsSinceEpoch <= cutoffMs) {
+        continue;
+      }
       groupedByDate.putIfAbsent(key, () => []).add(log);
     }
 
@@ -469,15 +503,27 @@ class StorageService {
     await saveDailyHistory(deduped);
   }
 
-  static Future<void> deleteDailySummary(String date) async {
+  static Future<void> deleteDailySummary(String date, {DateTime? now}) async {
+    final prefs = await SharedPreferences.getInstance();
     final history = await getDailyHistory();
     history.removeWhere((h) => h.date == date);
     await saveDailyHistory(history);
+
+    // Record persistent deletion timestamp so startup sync cannot resurrect
+    // this date from existing active logs, while allowing newly logged meals
+    // after this timestamp to create a fresh summary.
+    final deletedMap = _readDeletedHistoryTimestamps(prefs);
+    deletedMap[date] = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    await prefs.setString(_deletedHistoryDatesMapKey, jsonEncode(deletedMap));
   }
 
-  static Future<void> clearDailyHistory() async {
+  static Future<void> clearDailyHistory({DateTime? now}) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_historyKey);
+    await prefs.setInt(
+      _historyClearedAtMsKey,
+      (now ?? DateTime.now()).millisecondsSinceEpoch,
+    );
   }
 
   // --- NEW METHODS FOR PERSISTENT UNDO BACKUPS ---
