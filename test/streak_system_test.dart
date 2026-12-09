@@ -907,5 +907,184 @@ void main() {
         );
       }
     });
+
+    test(
+        '25. Deleted historical day no longer counts in streak even while its active meal logs remain, and survives restart',
+        () async {
+      await StorageService.saveGoal(2000);
+      await StorageService.saveDailyHistory([
+        _summary('2026-05-02', 2000),
+        _summary('2026-05-03', 2000),
+      ]);
+
+      // Active meal log meets May 4 goal at 12:00 -> 3-day streak
+      final may4Meal = LoggedMeal(
+        meal: _meal(2000, name: 'May 4 Meal'),
+        loggedAt: DateTime(2026, 5, 4, 12, 0),
+      );
+      await StorageService.saveLogs([may4Meal], now: DateTime(2026, 5, 4, 12, 0));
+
+      var history = await StorageService.getDailyHistory();
+      final beforeDelete = await StreakService.evaluateFullState(
+        todayLogs: [may4Meal],
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 4, 12, 5),
+      );
+      expect(beforeDelete.currentStreak, 3);
+      expect(beforeDelete.todayMet, isTrue);
+
+      // Delete May 4 from History at 13:00 (active meal log still exists in SharedPreferences)
+      await StorageService.deleteDailySummary(
+        '2026-05-04',
+        now: DateTime(2026, 5, 4, 13, 0),
+      );
+
+      // Evaluate streak immediately: May 4 must NOT count, while May 2 & May 3 STILL count (streak = 2)
+      history = await StorageService.getDailyHistory();
+      final afterDelete = await StreakService.evaluateFullState(
+        todayLogs: [may4Meal],
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 4, 13, 5),
+      );
+      expect(afterDelete.currentStreak, 2);
+      expect(afterDelete.todayMet, isFalse);
+      expect(afterDelete.todayCalories, 0);
+
+      // Simulate app restart: getTodayLogs + saveLogs + evaluateFullState
+      final restartedLogs = await StorageService.getTodayLogs();
+      await StorageService.saveLogs(restartedLogs, now: DateTime(2026, 5, 4, 14, 0));
+      final restartedHistory = await StorageService.getDailyHistory();
+      final afterRestart = await StreakService.evaluateFullState(
+        todayLogs: restartedLogs,
+        targetCalories: 2000,
+        history: restartedHistory,
+        now: DateTime(2026, 5, 4, 14, 5),
+      );
+      expect(afterRestart.currentStreak, 2);
+      expect(afterRestart.todayMet, isFalse);
+
+      // Logging a brand-new meal AFTER the deletion timestamp (15:00 > 13:00) counts normally!
+      final newMay4Meal = LoggedMeal(
+        meal: _meal(1980, name: 'Fresh May 4 Meal'),
+        loggedAt: DateTime(2026, 5, 4, 15, 0),
+      );
+      await StorageService.saveLogs(
+        [...restartedLogs, newMay4Meal],
+        now: DateTime(2026, 5, 4, 15, 0),
+      );
+      final afterNewHistory = await StorageService.getDailyHistory();
+      final afterNewMeal = await StreakService.evaluateFullState(
+        todayLogs: [...restartedLogs, newMay4Meal],
+        targetCalories: 2000,
+        history: afterNewHistory,
+        now: DateTime(2026, 5, 4, 15, 5),
+      );
+      expect(afterNewMeal.currentStreak, 3);
+      expect(afterNewMeal.todayMet, isTrue);
+      expect(afterNewMeal.todayCalories, 1980);
+    });
+
+    test(
+        '26. Clear All History prevents old active logs from contributing to streak and persists across restart',
+        () async {
+      await StorageService.saveGoal(2000);
+      await StorageService.saveDailyHistory([
+        _summary('2026-05-02', 2000),
+        _summary('2026-05-03', 2000),
+      ]);
+      final oldLog = LoggedMeal(
+        meal: _meal(2000, name: 'Lunch'),
+        loggedAt: DateTime(2026, 5, 4, 12, 0),
+      );
+      await StorageService.saveLogs([oldLog], now: DateTime(2026, 5, 4, 12, 0));
+
+      // Clear All History at 13:00 while oldLog remains in active logs
+      await StorageService.clearDailyHistory(now: DateTime(2026, 5, 4, 13, 0));
+
+      // Simulate restart
+      final loadedLogs = await StorageService.getTodayLogs();
+      await StorageService.saveLogs(loadedLogs, now: DateTime(2026, 5, 4, 14, 0));
+      final history = await StorageService.getDailyHistory();
+
+      final state = await StreakService.evaluateFullState(
+        todayLogs: loadedLogs,
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 4, 14, 5),
+      );
+      expect(history, isEmpty);
+      expect(state.currentStreak, 0);
+      expect(state.todayMet, isFalse);
+      expect(state.todayCalories, 0);
+
+      // Logging a new meal after Clear All History (16:00 > 13:00) starts a fresh 1-day streak
+      final freshLog = LoggedMeal(
+        meal: _meal(2000, name: 'Fresh Dinner'),
+        loggedAt: DateTime(2026, 5, 4, 16, 0),
+      );
+      await StorageService.saveLogs(
+        [...loadedLogs, freshLog],
+        now: DateTime(2026, 5, 4, 16, 0),
+      );
+      final updatedHistory = await StorageService.getDailyHistory();
+      final freshState = await StreakService.evaluateFullState(
+        todayLogs: [...loadedLogs, freshLog],
+        targetCalories: 2000,
+        history: updatedHistory,
+        now: DateTime(2026, 5, 4, 16, 5),
+      );
+      expect(freshState.currentStreak, 1);
+      expect(freshState.todayMet, isTrue);
+    });
+
+    test(
+        '27. Deleting yesterday\'s successful record updates streak and recovery calculations accurately',
+        () async {
+      await StorageService.saveGoal(2000);
+      await StorageService.saveDailyHistory([
+        _summary('2026-05-01', 2000),
+        _summary('2026-05-02', 2000),
+        _summary('2026-05-03', 2000),
+      ]);
+      // Active log for May 4 (yesterday relative to May 5)
+      final may4Log = LoggedMeal(
+        meal: _meal(2000, name: 'May 4 Meal'),
+        loggedAt: DateTime(2026, 5, 4, 19, 0),
+      );
+      await StorageService.saveLogs([may4Log], now: DateTime(2026, 5, 4, 19, 0));
+
+      // On May 4 evening: 4-day streak
+      var history = await StorageService.getDailyHistory();
+      final day4State = await StreakService.evaluateFullState(
+        todayLogs: [may4Log],
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 4, 20, 0),
+      );
+      expect(day4State.currentStreak, 4);
+
+      // On May 5 morning, user deletes May 4 from History (leaving May 1..3 intact)
+      await StorageService.deleteDailySummary(
+        '2026-05-04',
+        now: DateTime(2026, 5, 5, 9, 0),
+      );
+      history = await StorageService.getDailyHistory();
+
+      // Streak is now 0 (yesterday May 4 was deleted) and recovery opens for May 4
+      // preserving the 3-day prior streak (May 1..3) with 15h remaining until May 6 00:00
+      final day5State = await StreakService.evaluateFullState(
+        todayLogs: [may4Log],
+        targetCalories: 2000,
+        history: history,
+        now: DateTime(2026, 5, 5, 9, 5),
+      );
+      expect(day5State.currentStreak, 0);
+      expect(day5State.canRecover, isTrue);
+      expect(day5State.missedDate, '2026-05-04');
+      expect(day5State.hoursLeft, 14);
+      expect(day5State.minutesLeft, 55);
+    });
   });
 }

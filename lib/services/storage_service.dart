@@ -318,6 +318,33 @@ class StorageService {
     }
   }
 
+  /// Single shared filter excluding active logs that predate an explicit
+  /// per-date deletion or global Clear All History watermark.
+  ///
+  /// Used by both [StorageService] and [StreakService] so daily history and
+  /// streak calculations always agree.
+  static List<LoggedMeal> filterEligibleLogsSync(
+    List<LoggedMeal> logs,
+    SharedPreferences prefs,
+  ) {
+    final deletedDateTimestamps = _readDeletedHistoryTimestamps(prefs);
+    final int? historyClearedAtMs = prefs.getInt(_historyClearedAtMsKey);
+    if (deletedDateTimestamps.isEmpty && historyClearedAtMs == null) {
+      return logs;
+    }
+    final int globalClearedAt = historyClearedAtMs ?? -1;
+    return logs.where((log) {
+      final key = dateKey(log.loggedAt);
+      final int dateDeletedAt = deletedDateTimestamps[key] ?? -1;
+      final int cutoffMs =
+          dateDeletedAt > globalClearedAt ? dateDeletedAt : globalClearedAt;
+      if (cutoffMs >= 0 && log.loggedAt.millisecondsSinceEpoch <= cutoffMs) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
   static Future<void> _syncLogsToDailyHistory({
     required SharedPreferences prefs,
     required List<LoggedMeal> logs,
@@ -333,23 +360,12 @@ class StorageService {
       burned += ex.caloriesBurned;
     }
 
-    // Load persistent deletion watermarks so startup sync never resurrects
-    // explicitly deleted or cleared history entries from older active logs.
-    final deletedDateTimestamps = _readDeletedHistoryTimestamps(prefs);
-    final int? historyClearedAtMs = prefs.getInt(_historyClearedAtMsKey);
-
-    // Group active logs strictly by their actual local loggedAt calendar date,
+    // Group eligible active logs strictly by their actual local loggedAt date,
     // excluding logs that predate an explicit deletion/clear watermark.
+    final eligibleLogs = filterEligibleLogsSync(logs, prefs);
     final Map<String, List<LoggedMeal>> groupedByDate = {};
-    for (final log in logs) {
+    for (final log in eligibleLogs) {
       final key = dateKey(log.loggedAt);
-      final int dateDeletedAt = deletedDateTimestamps[key] ?? -1;
-      final int globalClearedAt = historyClearedAtMs ?? -1;
-      final int cutoffMs =
-          dateDeletedAt > globalClearedAt ? dateDeletedAt : globalClearedAt;
-      if (cutoffMs >= 0 && log.loggedAt.millisecondsSinceEpoch <= cutoffMs) {
-        continue;
-      }
       groupedByDate.putIfAbsent(key, () => []).add(log);
     }
 

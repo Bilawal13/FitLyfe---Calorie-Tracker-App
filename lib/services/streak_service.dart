@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/meal.dart';
 import 'language_provider.dart';
+import 'storage_service.dart';
 
 /// Authoritative, immutable representation of the user's streak, rank,
 /// and recovery state at a point in time.
@@ -513,9 +514,12 @@ class StreakService {
       }
     }
 
-    // Step 2: Compute live streak from single authoritative engine
+    // Step 2: Compute live streak from single authoritative engine using the
+    // same persistent deletion watermark filter as StorageService so deleted
+    // history records never leak back into streak calculations via active logs.
+    final eligibleLogs = StorageService.filterEligibleLogsSync(todayLogs, prefs);
     final core = _computeStreakCore(
-      todayLogs: todayLogs,
+      todayLogs: eligibleLogs,
       targetCalories: targetCalories,
       history: history,
       repairedDates: repairedDates,
