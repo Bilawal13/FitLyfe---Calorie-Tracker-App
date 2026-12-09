@@ -13,16 +13,25 @@ class StorageService {
   static const _historyKey = 'daily_summaries_history';
   static const _dismissedRolloverDateKey = 'dismissed_rollover_date';
 
-  /// Helper to determine the true creation date of a logging session (YYYY-MM-DD)
-  static String getSessionDate(List<LoggedMeal> logs, [String? fallbackDate]) {
+  /// Formats a local [DateTime] into a canonical YYYY-MM-DD calendar date key.
+  static String dateKey(DateTime d) {
+    return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  /// Helper to determine the earliest calendar date among active logs (YYYY-MM-DD)
+  static String getSessionDate(List<LoggedMeal> logs, [String? fallbackDate, DateTime? now]) {
     if (logs.isNotEmpty) {
-      final d = logs.first.loggedAt;
-      return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      String earliest = dateKey(logs.first.loggedAt);
+      for (final l in logs.skip(1)) {
+        final k = dateKey(l.loggedAt);
+        if (k.compareTo(earliest) < 0) earliest = k;
+      }
+      return earliest;
     }
     if (fallbackDate != null && fallbackDate.isNotEmpty) {
       return fallbackDate;
     }
-    return todayStr();
+    return todayStr(now: now);
   }
 
   static List<Meal> get defaultStarterMeals => [
@@ -102,7 +111,11 @@ class StorageService {
       await saveMeals(starters);
       return starters;
     }
-    return (jsonDecode(raw) as List).map((e) => Meal.fromJson(e)).toList();
+    try {
+      return (jsonDecode(raw) as List).map((e) => Meal.fromJson(e)).toList();
+    } catch (_) {
+      return defaultStarterMeals;
+    }
   }
 
   static Future<void> saveMeals(List<Meal> meals) async {
@@ -124,9 +137,14 @@ class StorageService {
     // The user will be asked if they are done for the day instead.
     final raw = prefs.getString(_logsKey);
     if (raw == null) return [];
-    final logs = (jsonDecode(raw) as List)
-        .map((e) => LoggedMeal.fromJson(e))
-        .toList();
+    List<LoggedMeal> logs;
+    try {
+      logs = (jsonDecode(raw) as List)
+          .map((e) => LoggedMeal.fromJson(e))
+          .toList();
+    } catch (_) {
+      return [];
+    }
     if (logs.isNotEmpty) {
       final creationDate = getSessionDate(logs, savedDate);
       if (savedDate != creationDate) {
@@ -209,9 +227,9 @@ class StorageService {
         _exercisesKey, jsonEncode(exercises.map((e) => e.toJson()).toList()));
   }
 
-  static Future<void> finalizeDayAndReset() async {
+  static Future<void> finalizeDayAndReset({DateTime? now}) async {
     final prefs = await SharedPreferences.getInstance();
-    final today = _todayStr();
+    final today = todayStr(now: now);
     final raw = prefs.getString(_logsKey);
     if (raw != null) {
       try {
@@ -219,36 +237,12 @@ class StorageService {
             .map((e) => LoggedMeal.fromJson(e))
             .toList();
         if (oldLogs.isNotEmpty) {
-          final creationDate = getSessionDate(
-            oldLogs,
-            prefs.getString(_logDateKey) ?? today,
-          );
-          final goal = prefs.getInt(_goalKey) ?? 2000;
-          final water = await getWaterIntake();
-          final exercises = await getLoggedExercises();
-          double burned = 0;
-          for (final ex in exercises) {
-            burned += ex.caloriesBurned;
-          }
-
-          final summary = DailySummary.fromLogs(
-            date: creationDate,
+          await _syncLogsToDailyHistory(
+            prefs: prefs,
             logs: oldLogs,
-            goal: goal,
-            waterIntake: water,
-            burnedCalories: burned,
+            previousLogDates: const {},
+            now: now,
           );
-          await upsertDailySummary(summary);
-
-          // If tracking finished on a day later than creation date,
-          // make sure no phantom duplicate exists on the finish date or later
-          if (creationDate != today) {
-            await removeDuplicateSummary(
-              keepDate: creationDate,
-              suspectDate: today,
-              summary: summary,
-            );
-          }
         }
       } catch (_) {}
     }
@@ -259,75 +253,160 @@ class StorageService {
     await prefs.remove(_exercisesKey);
   }
 
-  static Future<void> saveLogs(List<LoggedMeal> logs) async {
+  /// Persists active [logs] and updates DailySummary history strictly grouped
+  /// by each meal's actual local `loggedAt` calendar date.
+  ///
+  /// - Never merges meals from different calendar dates into one summary.
+  /// - Preserves historical calorie goals on past dates.
+  /// - Removes stale DailySummary entries for dates whose meals were all deleted.
+  static Future<void> saveLogs(
+    List<LoggedMeal> logs, {
+    DateTime? now,
+    Set<String>? affectedDates,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
+    final today = todayStr(now: now);
+
+    // Collect dates from previously stored active logs before overwriting
+    final Set<String> previousDates = {...?affectedDates};
+    final prevRaw = prefs.getString(_logsKey);
+    if (prevRaw != null && prevRaw.isNotEmpty) {
+      try {
+        final prevLogs = (jsonDecode(prevRaw) as List)
+            .map((e) => LoggedMeal.fromJson(e))
+            .toList();
+        for (final l in prevLogs) {
+          previousDates.add(dateKey(l.loggedAt));
+        }
+      } catch (_) {}
+    }
+
     await prefs.setString(
         _logsKey, jsonEncode(logs.map((l) => l.toJson()).toList()));
-    final today = _todayStr();
-    final creationDate = getSessionDate(
-      logs,
-      prefs.getString(_logDateKey) ?? today,
+
+    final sessionDate = logs.isNotEmpty
+        ? getSessionDate(logs, prefs.getString(_logDateKey) ?? today, now)
+        : today;
+    await prefs.setString(_logDateKey, sessionDate);
+
+    await _syncLogsToDailyHistory(
+      prefs: prefs,
+      logs: logs,
+      previousLogDates: previousDates,
+      now: now,
     );
-    await prefs.setString(_logDateKey, creationDate);
+  }
 
-    // Save summary strictly under the day the tracking session was created
-    if (logs.isNotEmpty) {
-      final goal = prefs.getInt(_goalKey) ?? 2000;
-      final water = await getWaterIntake();
-      final exercises = await getLoggedExercises();
-      double burned = 0;
-      for (final ex in exercises) {
-        burned += ex.caloriesBurned;
-      }
-      final summary = DailySummary.fromLogs(
-        date: creationDate,
-        logs: logs,
-        goal: goal,
-        waterIntake: water,
-        burnedCalories: burned,
+  static Future<void> _syncLogsToDailyHistory({
+    required SharedPreferences prefs,
+    required List<LoggedMeal> logs,
+    required Set<String> previousLogDates,
+    DateTime? now,
+  }) async {
+    final today = todayStr(now: now);
+    final currentGoal = prefs.getInt(_goalKey) ?? 2000;
+    final water = await getWaterIntake();
+    final exercises = await getLoggedExercises();
+    double burned = 0;
+    for (final ex in exercises) {
+      burned += ex.caloriesBurned;
+    }
+
+    // Group active logs strictly by their actual local loggedAt calendar date
+    final Map<String, List<LoggedMeal>> groupedByDate = {};
+    for (final log in logs) {
+      final key = dateKey(log.loggedAt);
+      groupedByDate.putIfAbsent(key, () => []).add(log);
+    }
+
+    final history = await getDailyHistory();
+    final Map<String, DailySummary> byDate = {
+      for (final s in history)
+        if (s.date.isNotEmpty) s.date: s,
+    };
+
+    // Update or create a summary for each calendar date present in active logs
+    for (final entry in groupedByDate.entries) {
+      final dKey = entry.key;
+      final dateLogs = entry.value;
+      final existing = byDate[dKey];
+
+      // Preserve historical goal for past dates; always apply currentGoal to today
+      final int effectiveGoal = (dKey != today && existing != null && existing.goal > 0)
+          ? existing.goal
+          : currentGoal;
+
+      // Apply live water & burned calories to today (or sole rollover date if no today logs)
+      final bool applyLiveExtras = dKey == today ||
+          (!groupedByDate.containsKey(today) && groupedByDate.length == 1);
+      final int effectiveWater =
+          applyLiveExtras ? water : (existing?.waterIntake ?? 0);
+      final double effectiveBurned =
+          applyLiveExtras ? burned : (existing?.burnedCalories ?? 0.0);
+
+      byDate[dKey] = DailySummary.fromLogs(
+        date: dKey,
+        logs: dateLogs,
+        goal: effectiveGoal,
+        waterIntake: effectiveWater,
+        burnedCalories: effectiveBurned,
       );
-      await upsertDailySummary(summary);
+    }
 
-      if (creationDate != today) {
-        await removeDuplicateSummary(
-          keepDate: creationDate,
-          suspectDate: today,
-          summary: summary,
-        );
+    // Remove stale summaries for dates whose active meals were all deleted
+    for (final prevDate in previousLogDates) {
+      if (!groupedByDate.containsKey(prevDate)) {
+        byDate.remove(prevDate);
       }
+    }
+
+    final updated = byDate.values.toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    await saveDailyHistory(updated);
+  }
+
+  /// Updates the user's current calorie goal and updates ONLY today's
+  /// DailySummary (if present), preserving all historical days' goals.
+  static Future<void> updateGoalForToday(int newGoal, {DateTime? now}) async {
+    await saveGoal(newGoal);
+    final today = todayStr(now: now);
+    final history = await getDailyHistory();
+    final idx = history.indexWhere((h) => h.date == today);
+    if (idx >= 0) {
+      final current = history[idx];
+      history[idx] = DailySummary(
+        date: current.date,
+        calories: current.calories,
+        protein: current.protein,
+        carbs: current.carbs,
+        fat: current.fat,
+        fiber: current.fiber,
+        sodium: current.sodium,
+        mealCount: current.mealCount,
+        goal: newGoal,
+        waterIntake: current.waterIntake,
+        burnedCalories: current.burnedCalories,
+      );
+      await saveDailyHistory(history);
     }
   }
 
   // --- DAILY HISTORY METHODS ---
 
-  /// Removes any duplicate summaries that share the exact same nutritional facts
-  /// but have different dates, keeping only the earliest date (the creation date).
+  /// Deduplicates summaries strictly by calendar date (YYYY-MM-DD),
+  /// preserving distinct days even if the user ate identical meals.
   static List<DailySummary> deduplicateDailySummaries(List<DailySummary> list) {
     if (list.length <= 1) return list;
-    // Sort chronological: earliest first so creation dates take priority
-    final sorted = List<DailySummary>.from(list)
-      ..sort((a, b) => a.date.compareTo(b.date));
-    final List<DailySummary> result = [];
-
-    for (final item in sorted) {
-      final isDuplicate = result.any((existing) =>
-          existing.date != item.date &&
-          existing.mealCount > 0 &&
-          existing.mealCount == item.mealCount &&
-          (existing.calories - item.calories).abs() < 0.1 &&
-          (existing.protein - item.protein).abs() < 0.1 &&
-          (existing.carbs - item.carbs).abs() < 0.1 &&
-          (existing.fat - item.fat).abs() < 0.1 &&
-          (existing.fiber - item.fiber).abs() < 0.1 &&
-          (existing.sodium - item.sodium).abs() < 0.1);
-
-      if (!isDuplicate) {
-        result.add(item);
+    final Map<String, DailySummary> byDate = {};
+    for (final item in list) {
+      if (item.date.isEmpty) continue;
+      final existing = byDate[item.date];
+      if (existing == null || item.mealCount >= existing.mealCount) {
+        byDate[item.date] = item;
       }
     }
-
-    // Sort descending by date (newest first)
-    result.sort((a, b) => b.date.compareTo(a.date));
+    final result = byDate.values.toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
     return result;
   }
 
@@ -413,9 +492,13 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_backupLogsKey);
     if (raw == null) return [];
-    return (jsonDecode(raw) as List)
-        .map((e) => LoggedMeal.fromJson(e))
-        .toList();
+    try {
+      return (jsonDecode(raw) as List)
+          .map((e) => LoggedMeal.fromJson(e))
+          .toList();
+    } catch (_) {
+      return [];
+    }
   }
 
   static Future<void> clearBackupLogs() async {
@@ -451,10 +534,10 @@ class StorageService {
     await prefs.setInt(_goalKey, goal);
   }
 
-  static String todayStr() {
-    final n = DateTime.now();
-    return '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
+  static String todayStr({DateTime? now}) {
+    final n = now ?? DateTime.now();
+    return dateKey(n);
   }
 
-  static String _todayStr() => todayStr();
+  static String _todayStr({DateTime? now}) => todayStr(now: now);
 }

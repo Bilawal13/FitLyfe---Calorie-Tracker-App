@@ -25,6 +25,7 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> {
   List<DailySummary> _history = [];
   bool _loading = true;
+  bool _hasSyncedInitialLogs = false;
 
   @override
   void initState() {
@@ -34,36 +35,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   Future<void> _loadHistory() async {
     setState(() => _loading = true);
-    final list = await StorageService.getDailyHistory();
 
-    // If there are live logs, merge or update the session summary in memory
+    // Sync active logs once on open so deletions inside HistoryScreen stay deleted
     final todayLogs = widget.todayLogs;
-    if (todayLogs != null && todayLogs.isNotEmpty) {
-      final sessionDate = StorageService.getSessionDate(todayLogs);
-      final goal = widget.currentGoal ?? await StorageService.getGoal();
-      final water = await StorageService.getWaterIntake();
-      final exercises = await StorageService.getLoggedExercises();
-      double burned = 0;
-      for (final ex in exercises) {
-        burned += ex.caloriesBurned;
-      }
-      final sessionSummary = DailySummary.fromLogs(
-        date: sessionDate,
-        logs: todayLogs,
-        goal: goal,
-        waterIntake: water,
-        burnedCalories: burned,
-      );
-      final idx = list.indexWhere((h) => h.date == sessionDate);
-      if (idx >= 0) {
-        list[idx] = sessionSummary;
-      } else {
-        list.insert(0, sessionSummary);
-      }
-      list.sort((a, b) => b.date.compareTo(a.date));
-      // Also persist it so it stays updated
-      await StorageService.upsertDailySummary(sessionSummary);
+    if (!_hasSyncedInitialLogs && todayLogs != null && todayLogs.isNotEmpty) {
+      _hasSyncedInitialLogs = true;
+      await StorageService.saveLogs(todayLogs);
     }
+
+    final list = await StorageService.getDailyHistory();
 
     if (!mounted) return;
     setState(() {

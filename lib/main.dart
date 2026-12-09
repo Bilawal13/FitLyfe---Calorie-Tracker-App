@@ -150,6 +150,7 @@ class _MainShellState extends State<MainShell> {
       : 'ca-app-pub-5263115271954461/2916618893';
   Map<String, dynamic> _streakRecoveryInfo = {};
   List<String> _repairedDates = [];
+  StreakState? _streakState;
 
   AppColors get c => widget.colors;
 
@@ -296,28 +297,45 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _showRewardedAdForStreak() {
+    if (_streakState != null && !_streakState!.canRecover) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Streak recovery window has expired.'),
+          backgroundColor: c.danger,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
     if (_isRewardedAdLoaded && _rewardedAd != null) {
       _rewardedAd!.show(
         onUserEarnedReward: (AdWithoutView ad, RewardItem reward) async {
-          await StreakService.recoverStreak();
-          await _loadAll();
+          final recovered = await StreakService.recoverStreak();
+          await _refreshStreakState();
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: const Row(
+                content: Row(
                   children: [
-                    Icon(Icons.local_fire_department_rounded,
-                        color: Colors.orange),
-                    SizedBox(width: 8),
+                    Icon(
+                      recovered
+                          ? Icons.local_fire_department_rounded
+                          : Icons.timer_off_rounded,
+                      color: recovered ? Colors.orange : Colors.white,
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '🔥 Streak Recovered! Your streak is restored!',
-                        style: TextStyle(fontWeight: FontWeight.w600),
+                        recovered
+                            ? '🔥 Streak Recovered! Your streak is restored!'
+                            : 'Recovery window expired before completion.',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                     ),
                   ],
                 ),
-                backgroundColor: c.accent3,
+                backgroundColor: recovered ? c.accent3 : c.danger,
                 duration: const Duration(seconds: 4),
               ),
             );
@@ -378,6 +396,24 @@ class _MainShellState extends State<MainShell> {
     await prefs.setInt('persistent_search_counter', searchCount);
   }
 
+  /// Single authoritative refresh for daily history, streak, rank, and recovery state.
+  Future<void> _refreshStreakState() async {
+    final history = await StorageService.getDailyHistory();
+    final state = await StreakService.evaluateFullState(
+      todayLogs: _logs,
+      targetCalories: _goal,
+      history: history,
+    );
+    if (mounted) {
+      setState(() {
+        _dailyHistory = history;
+        _streakState = state;
+        _repairedDates = state.repairedDates;
+        _streakRecoveryInfo = state.toRecoveryInfoMap();
+      });
+    }
+  }
+
   Future<void> _loadAll() async {
     final results = await Future.wait([
       StorageService.getSavedMeals(),
@@ -385,6 +421,15 @@ class _MainShellState extends State<MainShell> {
       StorageService.getGoal(),
       Future.delayed(const Duration(milliseconds: 1200)),
     ]);
+
+    final loadedMeals = results[0] as List<Meal>;
+    final loadedLogs = results[1] as List<LoggedMeal>;
+    final loadedGoal = results[2] as int;
+
+    // Ensure active logs are synced into per-date daily summaries without cross-day corruption
+    if (loadedLogs.isNotEmpty) {
+      await StorageService.saveLogs(loadedLogs);
+    }
 
     final history = await StorageService.getDailyHistory();
     final isRollover = await StorageService.isDayRolloverPending();
@@ -396,78 +441,30 @@ class _MainShellState extends State<MainShell> {
     final prefs = await SharedPreferences.getInstance();
     final hasSeenTour = prefs.getBool('has_seen_app_tour') ?? false;
 
-    final repaired = await StreakService.getRepairedDates();
-    final rawStreak = StreakService.calculateStreak(
-      todayLogs: results[1] as List<LoggedMeal>,
-      targetCalories: results[2] as int,
+    final streakState = await StreakService.evaluateFullState(
+      todayLogs: loadedLogs,
+      targetCalories: loadedGoal,
       history: history,
-      repairedDates: repaired,
-    );
-    final recoveryInfo = await StreakService.evaluateStreakState(
-      rawCalculatedStreak: rawStreak,
-      history: history,
-      targetCalories: results[2] as int,
     );
 
     if (mounted) {
       setState(() {
-        _meals = results[0] as List<Meal>;
-        _logs = results[1] as List<LoggedMeal>;
-        _goal = results[2] as int;
+        _meals = loadedMeals;
+        _logs = loadedLogs;
+        _goal = loadedGoal;
         _waterIntake = water;
         _waterGoal = waterGoal;
         _exercises = exercises;
         _dailyHistory = history;
-        _repairedDates = repaired;
-        _streakRecoveryInfo = recoveryInfo;
+        _streakState = streakState;
+        _repairedDates = streakState.repairedDates;
+        _streakRecoveryInfo = streakState.toRecoveryInfoMap();
         _showRolloverPrompt =
             isRollover && (savedDate != null && savedDate.isNotEmpty);
         _rolloverDate = savedDate ?? '';
         _showAppTour = !hasSeenTour;
         _loading = false;
       });
-    }
-
-    if (_logs.isNotEmpty) {
-      final sessionDate = StorageService.getSessionDate(_logs, savedDate);
-      double burned = 0;
-      for (final ex in exercises) {
-        burned += ex.caloriesBurned;
-      }
-      final summary = DailySummary.fromLogs(
-        date: sessionDate,
-        logs: _logs,
-        goal: _goal,
-        waterIntake: water,
-        burnedCalories: burned,
-      );
-      await StorageService.upsertDailySummary(summary);
-      final today = StorageService.todayStr();
-      if (sessionDate != today) {
-        await StorageService.removeDuplicateSummary(
-          keepDate: sessionDate,
-          suspectDate: today,
-          summary: summary,
-        );
-      }
-      final updatedHistory = await StorageService.getDailyHistory();
-      final updatedRawStreak = StreakService.calculateStreak(
-        todayLogs: _logs,
-        targetCalories: _goal,
-        history: updatedHistory,
-        repairedDates: _repairedDates,
-      );
-      final updatedRecoveryInfo = await StreakService.evaluateStreakState(
-        rawCalculatedStreak: updatedRawStreak,
-        history: updatedHistory,
-        targetCalories: _goal,
-      );
-      if (mounted) {
-        setState(() {
-          _dailyHistory = updatedHistory;
-          _streakRecoveryInfo = updatedRecoveryInfo;
-        });
-      }
     }
   }
 
@@ -488,10 +485,7 @@ class _MainShellState extends State<MainShell> {
     final log = LoggedMeal(meal: meal, loggedAt: DateTime.now());
     setState(() => _logs.add(log));
     await StorageService.saveLogs(_logs);
-    final history = await StorageService.getDailyHistory();
-    if (mounted) {
-      setState(() => _dailyHistory = history);
-    }
+    await _refreshStreakState();
 
     await _handleMealLogged();
 
@@ -507,12 +501,11 @@ class _MainShellState extends State<MainShell> {
   }
 
   Future<void> _removeLog(int i) async {
+    final removed = _logs[i];
+    final removedDate = StorageService.dateKey(removed.loggedAt);
     setState(() => _logs.removeAt(i));
-    await StorageService.saveLogs(_logs);
-    final history = await StorageService.getDailyHistory();
-    if (mounted) {
-      setState(() => _dailyHistory = history);
-    }
+    await StorageService.saveLogs(_logs, affectedDates: {removedDate});
+    await _refreshStreakState();
   }
 
 // Inside your main screen state class:
@@ -619,9 +612,8 @@ class _MainShellState extends State<MainShell> {
       _exercises.clear();
       _showRolloverPrompt = false;
     });
-    final updatedHistory = await StorageService.getDailyHistory();
+    await _refreshStreakState();
     if (mounted) {
-      setState(() => _dailyHistory = updatedHistory);
       ScaffoldMessenger.of(context).showSnackBar(
         _snack('Day finalized! Totals saved to your history.'),
       );
@@ -637,12 +629,14 @@ class _MainShellState extends State<MainShell> {
 
   Future<void> _resetDayWithUndo() async {
     final backup = List<LoggedMeal>.from(_logs);
+    final affected = backup.map((l) => StorageService.dateKey(l.loggedAt)).toSet();
     await StorageService.saveBackupLogs(backup); // <--- Save persistently
 
     setState(() {
       _logs.clear();
     });
-    await StorageService.saveLogs(_logs);
+    await StorageService.saveLogs(_logs, affectedDates: affected);
+    await _refreshStreakState();
   }
 
 // When tapping UNDO:
@@ -655,6 +649,7 @@ class _MainShellState extends State<MainShell> {
     });
     await StorageService.saveLogs(_logs);
     await StorageService.clearBackupLogs(); // <--- Clean up after restoring
+    await _refreshStreakState();
   }
 
   void _showGoalDialog() {
@@ -664,13 +659,10 @@ class _MainShellState extends State<MainShell> {
         currentGoal: _goal,
         onSave: (val) async {
           setState(() => _goal = val);
-          await StorageService.saveGoal(val);
-          if (_logs.isNotEmpty) {
-            await StorageService.saveLogs(_logs);
-          }
-          final history = await StorageService.getDailyHistory();
+          // Only update today's goal; preserve all historical days' goals
+          await StorageService.updateGoalForToday(val);
+          await _refreshStreakState();
           if (mounted) {
-            setState(() => _dailyHistory = history);
             ScaffoldMessenger.of(context).clearSnackBars();
             ScaffoldMessenger.of(context).showSnackBar(
               _snack('Daily goal set to $val kcal!'),
@@ -996,7 +988,8 @@ class _MainShellState extends State<MainShell> {
                   child: const Icon(Icons.restaurant_menu_rounded,
                       color: Colors.green, size: 22),
                 ),
-                title: Text('${lang.t('select_saved_meals')} (${_meals.length})',
+                title: Text(
+                    '${lang.t('select_saved_meals')} (${_meals.length})',
                     style: TextStyle(
                         fontWeight: FontWeight.w600,
                         color: c.textPrimary,
@@ -1115,7 +1108,6 @@ class _MainShellState extends State<MainShell> {
       );
     }
 
-
     // 5-Tab Layout Setup
     final screens = [
       HomeScreen(
@@ -1130,6 +1122,7 @@ class _MainShellState extends State<MainShell> {
           onRemoveLog: _removeLog,
           onWatchRewardedAdForStreak: _showRewardedAdForStreak,
           streakRecoveryInfo: _streakRecoveryInfo,
+          streakState: _streakState,
           repairedDates: _repairedDates,
           waterIntake: _waterIntake,
           waterGoal: _waterGoal,
@@ -1166,7 +1159,7 @@ class _MainShellState extends State<MainShell> {
                   currentGoal: _goal,
                 ),
               ),
-            );
+            ).then((_) => _refreshStreakState());
           },
           onQuickAdd: () => _openQuickAddModal(c),
           onSettings: () {
@@ -1219,13 +1212,16 @@ class _MainShellState extends State<MainShell> {
         onSearchPerformed: _handleSearchPerformed,
       ),
       RankRoadmapScreen(
-        rankData: StreakService.calculateUserRank(
-          todayLogs: _logs,
-          targetCalories: _goal,
-          history: _dailyHistory,
-          repairedDates: _repairedDates,
-          langCode: languageProvider.currentLanguage,
-        ),
+        rankData: _streakState?.toRankMap(
+              langCode: languageProvider.currentLanguage,
+            ) ??
+            StreakService.calculateUserRank(
+              todayLogs: _logs,
+              targetCalories: _goal,
+              history: _dailyHistory,
+              repairedDates: _repairedDates,
+              langCode: languageProvider.currentLanguage,
+            ),
         goal: _goal,
         onBack: () => setState(() => _tab = 0),
       ),
@@ -1368,9 +1364,8 @@ class _QuickCalorieDialogState extends State<_QuickCalorieDialog> {
   void _submit() {
     final cal = double.tryParse(_calCtrl.text.trim()) ?? 0;
     if (cal > 0) {
-      final name = _nameCtrl.text.trim().isEmpty
-          ? 'Quick Snack'
-          : _nameCtrl.text.trim();
+      final name =
+          _nameCtrl.text.trim().isEmpty ? 'Quick Snack' : _nameCtrl.text.trim();
       final quickMeal = Meal(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         name: name,

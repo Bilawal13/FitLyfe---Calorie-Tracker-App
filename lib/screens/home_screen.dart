@@ -5,6 +5,7 @@ import '../models/meal.dart';
 import '../services/theme_provider.dart';
 import '../services/sound_service.dart';
 import '../services/language_provider.dart';
+import '../services/streak_service.dart';
 
 class HomeScreen extends StatelessWidget {
   final List<LoggedMeal> logs;
@@ -24,6 +25,7 @@ class HomeScreen extends StatelessWidget {
   final AppColors c;
   final VoidCallback? onWatchRewardedAdForStreak;
   final Map<String, dynamic>? streakRecoveryInfo;
+  final StreakState? streakState;
   final List<String> repairedDates;
   final int waterIntake;
   final int waterGoal;
@@ -53,6 +55,7 @@ class HomeScreen extends StatelessWidget {
     required this.c,
     this.onWatchRewardedAdForStreak,
     this.streakRecoveryInfo,
+    this.streakState,
     this.repairedDates = const [],
     this.waterIntake = 0,
     this.waterGoal = 2000,
@@ -94,14 +97,15 @@ class HomeScreen extends StatelessWidget {
     final isOver = cal > goal;
     final ringColor = isOver ? c.danger : c.accent;
 
-    // Calculate current user rank data based on streak rules
-    final rankData = _calculateUserRank(
-      todayLogs: logs,
-      targetCalories: goal,
-      history: history,
-      repairedDates: repairedDates,
-      langCode: lang.currentLanguage,
-    );
+    // Use single authoritative StreakState / StreakService rank data
+    final rankData = streakState?.toRankMap(langCode: lang.currentLanguage) ??
+        StreakService.calculateUserRank(
+          todayLogs: logs,
+          targetCalories: goal,
+          history: history,
+          repairedDates: repairedDates,
+          langCode: lang.currentLanguage,
+        );
 
     return Stack(
       children: [
@@ -892,155 +896,6 @@ class HomeScreen extends StatelessWidget {
         ),
       ],
     );
-  }
-
-// ── Updated Rank Logic Helper (Up to 365 Days) ───────────────────────────
-  Map<String, dynamic> _calculateUserRank({
-    required List<LoggedMeal> todayLogs,
-    required int targetCalories,
-    List<DailySummary>? history,
-    List<String> repairedDates = const [],
-    String langCode = 'en',
-  }) {
-    final now = DateTime.now();
-
-    String toDateKey(DateTime d) {
-      return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-    }
-
-    // 1. Build map of date -> calories and goal across history
-    final Map<String, double> dayCaloriesMap = {};
-    final Map<String, int> dayGoalMap = {};
-
-    if (history != null) {
-      for (final s in history) {
-        if (s.date.isNotEmpty) {
-          dayCaloriesMap[s.date] = s.calories;
-          dayGoalMap[s.date] = s.goal > 0 ? s.goal : targetCalories;
-        }
-      }
-    }
-
-    // Current live logs for today override or supply today's calories
-    final todayKey = toDateKey(now);
-    double todayCalories = 0;
-    for (final l in todayLogs) {
-      todayCalories += l.meal.calories;
-    }
-    if (todayLogs.isNotEmpty || !dayCaloriesMap.containsKey(todayKey)) {
-      dayCaloriesMap[todayKey] = todayCalories;
-      dayGoalMap[todayKey] = targetCalories;
-    }
-
-    // 2. Goal range check: target goal ± 100 kcal or repaired via rewarded ad
-    bool isDateMet(String dateKey, double cals, int g) {
-      if (repairedDates.contains(dateKey)) return true;
-      if (g <= 0) return false;
-      final minCals = g - 100;
-      final maxCals = g + 100;
-      return cals >= minCals && cals <= maxCals;
-    }
-
-    final bool todayMet =
-        isDateMet(todayKey, dayCaloriesMap[todayKey] ?? 0, targetCalories);
-
-    // 3. Count streak backwards starting from today or yesterday
-    int currentStreak = 0;
-
-    if (todayMet) {
-      currentStreak = 1;
-      var checkDate = DateTime(now.year, now.month, now.day)
-          .subtract(const Duration(days: 1));
-      while (true) {
-        final key = toDateKey(checkDate);
-        if (dayCaloriesMap.containsKey(key) || repairedDates.contains(key)) {
-          final cals = dayCaloriesMap[key] ?? targetCalories.toDouble();
-          final g = dayGoalMap[key] ?? targetCalories;
-          if (isDateMet(key, cals, g)) {
-            currentStreak++;
-            checkDate = checkDate.subtract(const Duration(days: 1));
-            continue;
-          }
-        }
-        break;
-      }
-    } else {
-      var checkDate = DateTime(now.year, now.month, now.day)
-          .subtract(const Duration(days: 1));
-      final yesterdayKey = toDateKey(checkDate);
-
-      final yesterdayHasData = dayCaloriesMap.containsKey(yesterdayKey) ||
-          repairedDates.contains(yesterdayKey);
-
-      if (yesterdayHasData &&
-          isDateMet(
-              yesterdayKey,
-              dayCaloriesMap[yesterdayKey] ?? targetCalories.toDouble(),
-              dayGoalMap[yesterdayKey] ?? targetCalories)) {
-        while (true) {
-          final key = toDateKey(checkDate);
-          if (dayCaloriesMap.containsKey(key) || repairedDates.contains(key)) {
-            final cals = dayCaloriesMap[key] ?? targetCalories.toDouble();
-            final g = dayGoalMap[key] ?? targetCalories;
-            if (isDateMet(key, cals, g)) {
-              currentStreak++;
-              checkDate = checkDate.subtract(const Duration(days: 1));
-              continue;
-            }
-          }
-          break;
-        }
-      } else {
-        currentStreak = 0;
-      }
-    }
-
-    // 4. Determine rank level, title, emoji based on currentStreak
-    String emoji;
-    int level;
-
-    if (currentStreak >= 365) {
-      level = 9;
-      emoji = '👑';
-    } else if (currentStreak >= 180) {
-      level = 8;
-      emoji = '💫';
-    } else if (currentStreak >= 90) {
-      level = 7;
-      emoji = '🌟';
-    } else if (currentStreak >= 60) {
-      level = 6;
-      emoji = '⚔️';
-    } else if (currentStreak >= 30) {
-      level = 5;
-      emoji = '🛡️';
-    } else if (currentStreak >= 14) {
-      level = 4;
-      emoji = '🔥';
-    } else if (currentStreak >= 7) {
-      level = 3;
-      emoji = '⚡';
-    } else if (currentStreak >= 4) {
-      level = 2;
-      emoji = '🥉';
-    } else if (currentStreak >= 1) {
-      level = 1;
-      emoji = '🌱';
-    } else {
-      level = 0;
-      emoji = '💤';
-    }
-
-    final title = AppTranslations.getRankTitle(level, langCode);
-
-    return {
-      'streak': currentStreak,
-      'level': level,
-      'title': title,
-      'emoji': emoji,
-      'todayMet': todayMet,
-      'todayCalories': todayCalories,
-    };
   }
 
   // ── Rank Popup Modal Sheet ───────────────────────────────────────────────
